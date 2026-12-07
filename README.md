@@ -119,7 +119,7 @@ that limits any model built on these features.
 
 ## How to run
 
-Requires Python 3.11+ (tested with 3.13).
+Requires Python 3.11+ (tested with 3.13 and 3.14).
 
 ```bash
 git clone https://github.com/NirAvrahamoff/trademark-registration-prediction.git
@@ -127,8 +127,8 @@ cd trademark-registration-prediction
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"            # installs the tmpred package + pinned dependencies + jupyter/pytest
 
-python scripts/run_pipeline.py      # clean -> label delay -> features -> tuning -> final models   (~10 min on 10 cores)
-python scripts/run_notebooks.py     # executes notebooks 01-07 in order, writes figures/ and outputs/   (~10 min)
+python scripts/run_pipeline.py      # clean -> label delay -> features -> tuning -> final models   (~7-16 min on 10 cores)
+python scripts/run_notebooks.py     # executes notebooks 01-07 in order, writes figures/ and outputs/   (~7 min)
 pytest                              # 20 tests (~10 s)
 ```
 
