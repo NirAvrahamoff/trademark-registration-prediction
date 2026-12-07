@@ -10,3 +10,5 @@ outputs/*.joblib
 .idea/
 .pytest_cache/
 *.egg-info/
+outputs/models/
+data/processed/*.json
