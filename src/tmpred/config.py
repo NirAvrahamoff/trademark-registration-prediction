@@ -25,7 +25,12 @@ FIRST_YEAR, LAST_YEAR = 2000, 2022       # filing years kept
 # --- time split ----------------------------------------------------------
 TRAIN_LAST_YEAR = 2018                   # train 2000-2018, test 2019-2022
 VAL_YEARS = (2017, 2018)                 # validation inside the training period
-FIT_LAST_YEAR = VAL_YEARS[0] - 1         # models used for validation are fit on 2000-2016
+FIT_LAST_YEAR = VAL_YEARS[0] - 1         # models used for validation are fit on <= 2016
+# First filing year used to *fit* models (history features still use labels from all years).
+# Chosen on validation (notebook 04): Israel joined the Madrid Protocol in 2010, after which about half of
+# all applications come through the international route; training on 2011+ scores clearly better on
+# 2017-2018 than training on 2000+, for every start year in 2008-2012.
+TRAIN_FIRST_YEAR = 2011
 
 # --- history features ----------------------------------------------------
 SMOOTHING = 20                           # weight of the global rate in smoothed failure rates
@@ -36,6 +41,9 @@ SMOOTHING = 20                           # weight of the global rate in smoothed
 # features (all earlier labels, including ones not decided yet). Results are reported for both.
 LABEL_LAG_QUANTILE = 0.90
 LAG_SETTINGS = ("lag0", "lagq")          # names used for the two feature versions
+# (lag setting, first training year) combinations that are fitted; the first one is the main result,
+# the others show what each change contributes.
+RUNS = (("lagq", TRAIN_FIRST_YEAR), ("lag0", TRAIN_FIRST_YEAR), ("lagq", FIRST_YEAR), ("lag0", FIRST_YEAR))
 
 
 def set_seeds(seed=RANDOM_STATE):

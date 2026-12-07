@@ -24,9 +24,8 @@ from .models import BASELINE, PARAM_SPACES, make_models, make_pipeline, tune_on_
 
 CLEAN_PATH = config.PROCESSED / "clean.parquet"
 LAG_PATH = config.OUTPUTS / "label_lag.json"
-PARAMS_PATH = config.OUTPUTS / "best_params.json"
-TUNING_PATH = config.OUTPUTS / "tuning_results.csv"
 MAIN = "lagq"
+MAIN_FIRST_YEAR = config.TRAIN_FIRST_YEAR
 
 
 def _log(msg):
@@ -112,25 +111,43 @@ def load_features(setting=MAIN, kind="test"):
     return pd.read_parquet(path)
 
 
-def splits(setting=MAIN):
-    """Dict with train (2000-2018), test (2019-2022), fit (2000-2016), val (2017-2018)."""
+def splits(setting=MAIN, first_year=MAIN_FIRST_YEAR):
+    """Dict with train (first_year-2018), test (2019-2022), fit (first_year-2016), val (2017-2018).
+
+    `first_year` only limits the rows models are fit on; the history features of every row were built
+    from the labels of all earlier training years.
+    """
     feats = load_features(setting, "test")
     val_feats = load_features(setting, "val")
     lo, hi = config.VAL_YEARS
+    train = feats["is_train"] & (feats["filing_year"] >= first_year)
+    fit = (val_feats["filing_year"] < lo) & (val_feats["filing_year"] >= first_year)
     return {
-        "train": feats[feats["is_train"]].reset_index(drop=True),
+        "train": feats[train].reset_index(drop=True),
         "test": feats[~feats["is_train"]].reset_index(drop=True),
-        "fit": val_feats[val_feats["filing_year"] < lo].reset_index(drop=True),
+        "fit": val_feats[fit].reset_index(drop=True),
         "val": val_feats[val_feats["filing_year"].between(lo, hi)].reset_index(drop=True),
     }
 
 
+def run_name(setting, first_year):
+    return f"{setting}_from{first_year}"
+
+
 # ---------------------------------------------------------------- tuning
-def tune_all(force=False, n_iter=8, sample=60_000):
-    """Time-based hyperparameter search for every model, on the main feature setting."""
-    if PARAMS_PATH.exists() and TUNING_PATH.exists() and not force:
-        return json.loads(PARAMS_PATH.read_text()), pd.read_csv(TUNING_PATH)
-    s = splits(MAIN)
+def _params_path(first_year):
+    return config.OUTPUTS / f"best_params_from{first_year}.json"
+
+
+def tuning_path(first_year=MAIN_FIRST_YEAR):
+    return config.OUTPUTS / f"tuning_results_from{first_year}.csv"
+
+
+def tune_all(first_year=MAIN_FIRST_YEAR, force=False, n_iter=8, sample=60_000):
+    """Time-based hyperparameter search for every model (main lag setting, given training window)."""
+    if _params_path(first_year).exists() and tuning_path(first_year).exists() and not force:
+        return load_params(first_year), pd.read_csv(tuning_path(first_year))
+    s = splits(MAIN, first_year)
     numeric, categorical, text = feature_groups(s["fit"].columns)
     best, tables = {}, []
     for name in PARAM_SPACES:
@@ -138,14 +155,14 @@ def tune_all(force=False, n_iter=8, sample=60_000):
                                            n_iter=n_iter, sample=sample)
         best[name] = params
         tables.append(table)
-    PARAMS_PATH.write_text(json.dumps(best, indent=2, default=list))
+    _params_path(first_year).write_text(json.dumps(best, indent=2, default=list))
     tuning = pd.concat(tables, ignore_index=True)
-    tuning.to_csv(TUNING_PATH, index=False)
-    return best, tuning
+    tuning.to_csv(tuning_path(first_year), index=False)
+    return load_params(first_year), tuning
 
 
-def load_params():
-    params = json.loads(PARAMS_PATH.read_text())
+def load_params(first_year=MAIN_FIRST_YEAR):
+    params = json.loads(_params_path(first_year).read_text())
     # JSON turns tuples into lists; MLP needs a tuple for hidden_layer_sizes
     for p in params.values():
         for k, v in p.items():
@@ -155,34 +172,37 @@ def load_params():
 
 
 # ---------------------------------------------------------------- final models
-def _pred_path(setting):
-    return config.PROCESSED / f"predictions_{setting}.parquet"
+def _pred_path(setting, first_year):
+    return config.PROCESSED / f"predictions_{run_name(setting, first_year)}.parquet"
 
 
-def _results_path(setting):
-    return config.OUTPUTS / f"results_{setting}.csv"
+def _results_path(setting, first_year):
+    return config.OUTPUTS / f"results_{run_name(setting, first_year)}.csv"
 
 
-def fit_all(setting=MAIN, force=False, save_models=True):
+def fit_all(setting=MAIN, first_year=MAIN_FIRST_YEAR, force=False, save_models=None):
     """For each model: fit on 2000-2016, score 2017-2018 and pick the F1 threshold there;
     refit on 2000-2018 and predict 2019-2022 once with that threshold.
 
     Saves validation + test probabilities, the metrics table and (optionally) the fitted models.
     Returns (results DataFrame, predictions DataFrame).
     """
-    if _results_path(setting).exists() and _pred_path(setting).exists() and not force:
-        return load_results(setting)
-    s = splits(setting)
+    if _results_path(setting, first_year).exists() and _pred_path(setting, first_year).exists() and not force:
+        return load_results(setting, first_year)
+    if save_models is None:
+        save_models = (setting, first_year) == (MAIN, MAIN_FIRST_YEAR)
+    s = splits(setting, first_year)
     cols = model_columns(s["train"].columns)
     numeric, categorical, text = feature_groups(s["train"].columns)
-    params = load_params() if PARAMS_PATH.exists() else tune_all()[0]
+    params = tune_all(first_year)[0]
     models = make_models()
 
     val_pred = pd.DataFrame({"row_id": s["val"]["row_id"], "split": "val", "failed": s["val"]["failed"]})
     test_pred = pd.DataFrame({"row_id": s["test"]["row_id"], "split": "test", "failed": s["test"]["failed"]})
     rows = []
-    model_dir = config.MODELS_DIR / setting
-    model_dir.mkdir(parents=True, exist_ok=True)
+    model_dir = config.MODELS_DIR / run_name(setting, first_year)
+    if save_models:
+        model_dir.mkdir(parents=True, exist_ok=True)
     for name, model in models.items():
         start = time.time()
         factory = lambda: make_pipeline(model, numeric, categorical, text, params.get(name))
@@ -198,17 +218,17 @@ def fit_all(setting=MAIN, force=False, save_models=True):
                      "val F1": val_m["F1"], **test_m, "minutes": round((time.time() - start) / 60, 1)})
         if save_models:
             joblib.dump(pipe, model_dir / f"{name.split(' (')[0].replace(' ', '_').lower()}.joblib", compress=3)
-        _log(f"{setting} {name:20s} val PR-AUC {val_m['PR-AUC']:.3f} | test PR-AUC {test_m['PR-AUC']:.3f}")
+        _log(f"{run_name(setting, first_year)} {name:20s} val PR-AUC {val_m['PR-AUC']:.3f} | test PR-AUC {test_m['PR-AUC']:.3f}")
     results = pd.DataFrame(rows).set_index("model")
-    results.round(4).to_csv(_results_path(setting))
+    results.round(4).to_csv(_results_path(setting, first_year))
     preds = pd.concat([val_pred, test_pred], ignore_index=True)
-    preds.to_parquet(_pred_path(setting), index=False)
+    preds.to_parquet(_pred_path(setting, first_year), index=False)
     return results, preds
 
 
-def load_results(setting=MAIN):
-    results = pd.read_csv(_results_path(setting), index_col="model")
-    preds = pd.read_parquet(_pred_path(setting))
+def load_results(setting=MAIN, first_year=MAIN_FIRST_YEAR):
+    results = pd.read_csv(_results_path(setting, first_year), index_col="model")
+    preds = pd.read_parquet(_pred_path(setting, first_year))
     return results, preds
 
 
@@ -217,8 +237,8 @@ def best_model_name(results):
     return results.drop(index=BASELINE)["val PR-AUC"].idxmax()
 
 
-def load_model(name, setting=MAIN):
-    path = config.MODELS_DIR / setting / f"{name.split(' (')[0].replace(' ', '_').lower()}.joblib"
+def load_model(name, setting=MAIN, first_year=MAIN_FIRST_YEAR):
+    path = config.MODELS_DIR / run_name(setting, first_year) / f"{name.split(' (')[0].replace(' ', '_').lower()}.joblib"
     return joblib.load(path)
 
 
@@ -229,9 +249,10 @@ def run_all(force=False):
     load_clean(force)
     label_lag(force=force)
     build_feature_tables(force)
-    _log("tuning")
-    tune_all(force)
-    for setting in config.LAG_SETTINGS:
-        _log(f"final models ({setting})")
-        fit_all(setting, force)
+    for first_year in sorted({y for _, y in config.RUNS}, reverse=True):
+        _log(f"tuning (training from {first_year})")
+        tune_all(first_year, force)
+    for setting, first_year in config.RUNS:
+        _log(f"final models ({run_name(setting, first_year)})")
+        fit_all(setting, first_year, force)
     _log(f"done in {(time.time() - t0) / 60:.1f} min")
