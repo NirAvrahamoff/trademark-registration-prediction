@@ -1,0 +1,13 @@
+{
+  "lag_days": 801,
+  "quantile": 0.9,
+  "estimated_on": "registered applications filed 2000-2016",
+  "n": 134728,
+  "days_percentiles": {
+    "0.5": 573.0,
+    "0.75": 674.0,
+    "0.9": 801.0,
+    "0.95": 905.0,
+    "0.99": 1229.7300000000105
+  }
+}

@@ -101,7 +101,8 @@ def count_nice_classes(series):
 
 def clean(df_raw):
     """Rename columns to English, strip whitespace, parse dates, translate status, build the target."""
-    df = df_raw.rename(columns=COLUMNS).copy()
+    # every line ends with a comma, which creates an empty 31st column
+    df = df_raw.rename(columns=COLUMNS).drop(columns=[""], errors="ignore").copy()
     for col in df.columns:
         df[col] = df[col].str.strip().replace("", pd.NA)
     for col in DATE_COLUMNS:
