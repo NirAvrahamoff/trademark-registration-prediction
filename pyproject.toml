@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tmpred"
+version = "1.0.0"
+description = "Predicting trademark registration failure in Israel (data.gov.il trademark database)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pandas==3.0.5",
+    "numpy==2.5.3",
+    "scipy==1.18.1",
+    "scikit-learn==1.9.1",
+    "imbalanced-learn==0.14.2",
+    "lightgbm==4.7.0",
+    "shap==0.54.1",
+    "matplotlib==3.11.2",
+    "seaborn==0.13.2",
+    "pyarrow==26.0.1",
+    "joblib==1.6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "jupyter", "nbconvert", "ipykernel"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: reads the full raw data file (about 20 s)"]
