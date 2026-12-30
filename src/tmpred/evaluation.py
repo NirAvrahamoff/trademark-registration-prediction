@@ -31,30 +31,59 @@ def evaluate(y_true, proba, threshold=0.5):
     }
 
 
-def bootstrap_ci(y_true, proba, metric=average_precision_score, n_boot=500, alpha=0.05,
-                 seed=RANDOM_STATE):
-    """Percentile bootstrap interval of a metric (resampling test rows)."""
-    y_true, proba = np.asarray(y_true), np.asarray(proba)
+def attorney_clusters(attorney_name):
+    """Cluster ids for the cluster bootstrap: one cluster per attorney; every row without an
+    attorney ("none" or empty) is its own cluster."""
+    names = pd.Series(np.asarray(attorney_name, dtype=object)).fillna("none").astype(str)
+    no_attorney = names.isin(["none", ""]).to_numpy()
+    ids = pd.factorize(names)[0]
+    ids[no_attorney] = ids.max() + 1 + np.arange(no_attorney.sum())
+    return ids
+
+
+def _resamples(n, n_boot, seed, groups=None):
+    """Yield bootstrap index arrays: rows with replacement, or whole clusters with replacement
+    (as many clusters as there are, so the resample size varies) when `groups` is given."""
     rng = np.random.default_rng(seed)
-    n = len(y_true)
-    stats = [metric(y_true[idx], proba[idx]) for idx in (rng.integers(0, n, n) for _ in range(n_boot))]
+    if groups is None:
+        for _ in range(n_boot):
+            yield rng.integers(0, n, n)
+        return
+    codes = pd.factorize(np.asarray(groups))[0]
+    order = np.argsort(codes, kind="stable")
+    sizes = np.bincount(codes)
+    starts = np.concatenate([[0], np.cumsum(sizes)[:-1]])
+    n_clusters = len(sizes)
+    for _ in range(n_boot):
+        pick = rng.integers(0, n_clusters, n_clusters)
+        sz = sizes[pick]
+        offsets = np.arange(sz.sum()) - np.repeat(np.cumsum(sz) - sz, sz)
+        yield order[np.repeat(starts[pick], sz) + offsets]
+
+
+def bootstrap_ci(y_true, proba, metric=average_precision_score, n_boot=500, alpha=0.05,
+                 seed=RANDOM_STATE, groups=None):
+    """Percentile bootstrap interval of a metric.
+
+    groups=None resamples test rows; otherwise whole clusters are resampled (cluster bootstrap),
+    e.g. ``groups=attorney_clusters(test["attorney_name"])``, since applications filed by the same
+    attorney are not independent.
+    """
+    y_true, proba = np.asarray(y_true), np.asarray(proba)
+    stats = [metric(y_true[idx], proba[idx]) for idx in _resamples(len(y_true), n_boot, seed, groups)]
     return float(np.quantile(stats, alpha / 2)), float(np.quantile(stats, 1 - alpha / 2))
 
 
 def paired_bootstrap_diff(y_true, proba_a, proba_b, metric=average_precision_score, n_boot=500,
-                          seed=RANDOM_STATE):
-    """Bootstrap distribution of metric(a) - metric(b) on the same resampled rows.
+                          seed=RANDOM_STATE, groups=None):
+    """Bootstrap distribution of metric(a) - metric(b) on the same resampled rows (or clusters,
+    when `groups` is given; see bootstrap_ci).
 
     Returns (mean difference, 2.5% quantile, 97.5% quantile, share of resamples where a > b).
     """
     y_true, a, b = np.asarray(y_true), np.asarray(proba_a), np.asarray(proba_b)
-    rng = np.random.default_rng(seed)
-    n = len(y_true)
-    diffs = []
-    for _ in range(n_boot):
-        idx = rng.integers(0, n, n)
-        diffs.append(metric(y_true[idx], a[idx]) - metric(y_true[idx], b[idx]))
-    diffs = np.array(diffs)
+    diffs = np.array([metric(y_true[idx], a[idx]) - metric(y_true[idx], b[idx])
+                      for idx in _resamples(len(y_true), n_boot, seed, groups)])
     return float(diffs.mean()), float(np.quantile(diffs, 0.025)), float(np.quantile(diffs, 0.975)), float((diffs > 0).mean())
 
 

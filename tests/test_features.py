@@ -36,34 +36,68 @@ def test_failure_rate_only_uses_labels_older_than_lag(applications, lag_days):
     changed.loc[i, "failed"] = 1 - changed.loc[i, "failed"]
     after = features(changed, lag_days)
 
-    # Any training label also moves the global rate g used for smoothing. A row that does not
-    # "see" the changed label moves by s*dg/(n+s) <= |dg|; a row that sees it moves by ~1/(n+s) >> |dg|.
-    train = applications["filing_year"] <= TRAIN_LAST
-    dg = abs(changed.loc[train, "failed"].mean() - applications.loc[train, "failed"].mean())
-    delta = (base["owner_fail_rate"] - after["owner_fail_rate"]).abs()
+    sees_label = applications["filing_date"] > applications.loc[i, "filing_date"] + pd.Timedelta(days=lag_days)
     same_owner = applications["owner_en"] == applications.loc[i, "owner_en"]
-    sees_label = same_owner & (applications["filing_date"]
-                               > applications.loc[i, "filing_date"] + pd.Timedelta(days=lag_days))
-    assert (delta[~sees_label] <= dg + 1e-12).all()
-    assert sees_label.any()
-    assert (delta[sees_label] > dg).all()
+    for col in ["owner_fail_rate", "attorney_fail_rate"]:              # exactly unchanged, prior included
+        np.testing.assert_array_equal(base.loc[~sees_label, col], after.loc[~sees_label, col], err_msg=col)
+    delta = (base["owner_fail_rate"] - after["owner_fail_rate"]).abs()
+    assert (same_owner & sees_label).any()
+    # a row that sees the label through its own owner moves by ~1/(n+s); others only through the prior
+    assert delta[same_owner & sees_label].min() > delta[~same_owner & sees_label].max()
+
+
+@pytest.mark.parametrize("lag_days", [0, 400, 1000])
+@pytest.mark.parametrize("split_date", ["2012-06-30", "2014-01-01", "2016-09-15"])
+def test_later_labels_never_change_earlier_rows(applications, lag_days, split_date):
+    """Flip the labels of every application filed on or after `split_date`.
+
+    A row filed at t only uses labels filed before t - lag_days, so every row with
+    t - lag_days <= split_date must keep exactly the same features (no tolerance, the smoothing
+    prior included).
+    """
+    split = pd.Timestamp(split_date)
+    later = applications["filing_date"] >= split
+    flipped = applications.copy()
+    flipped.loc[later, "failed"] = 1 - flipped.loc[later, "failed"]
+    base, after = features(applications, lag_days), features(flipped, lag_days)
+
+    earlier = (applications["filing_date"] - pd.Timedelta(days=lag_days)) <= split
+    assert earlier.any() and (~earlier).any()
+    pd.testing.assert_frame_equal(base.loc[earlier].drop(columns="failed"),
+                                  after.loc[earlier].drop(columns="failed"), check_exact=True)
+    # sanity check: the flip does reach the later rows
+    assert not np.array_equal(base.loc[~earlier, "owner_fail_rate"], after.loc[~earlier, "owner_fail_rate"])
 
 
 def test_failure_rate_formula():
     data = pd.DataFrame({
-        "key": ["a", "a", "a", "b"],
-        "filing_date": pd.to_datetime(["2010-01-01", "2011-01-01", "2012-01-01", "2012-01-01"]),
-        "failed": [1, 0, 1, 0],
+        "key": ["c", "a", "a", "a", "b"],
+        "filing_date": pd.to_datetime(["2009-06-01", "2010-01-01", "2011-01-01", "2012-01-01", "2012-01-01"]),
+        "failed": [0, 1, 0, 1, 0],
     })
-    is_train = np.array([True, True, False, True])
-    g = data.loc[is_train, "failed"].mean()          # 1/3
+    is_train = np.array([True, True, True, False, True])
     rate = history_failure_rate(data, "key", is_train, lag_days=0, smoothing=2)
-    assert rate[0] == pytest.approx(g)                              # nothing earlier
-    assert rate[1] == pytest.approx((1 + 2 * g) / (1 + 2))          # one earlier failure
-    assert rate[2] == pytest.approx((1 + 2 * g) / (2 + 2))          # test row: both training rows
+    # prior of each row = failure rate of the training labels filed strictly before it
+    assert np.isnan(rate[0])                                     # no earlier label at all: undefined
+    assert rate[1] == pytest.approx(0.0)                         # prior 0/1, no earlier "a"
+    assert rate[2] == pytest.approx((1 + 2 * 0.5) / (1 + 2))     # prior 1/2, one earlier "a" failure
+    assert rate[3] == pytest.approx((1 + 2 / 3) / (2 + 2))       # test row: prior 1/3, "a" 1 of 2
+    assert rate[4] == pytest.approx(1 / 3)                       # same-day rows are not "earlier"
     rate_lag = history_failure_rate(data, "key", is_train, lag_days=400, smoothing=2)
-    assert rate_lag[1] == pytest.approx(g)                          # 2010 label not 400 days old yet
-    assert rate_lag[2] == pytest.approx((1 + 2 * g) / (1 + 2))      # only the 2010 label
+    assert np.isnan(rate_lag[1])                                 # 2009 label not 400 days old yet
+    assert rate_lag[2] == pytest.approx(0.0)                     # prior from the 2009 label only
+    assert rate_lag[3] == pytest.approx((1 + 2 * 0.5) / (1 + 2))  # prior 1/2, only the 2010 "a" label
+
+
+@pytest.mark.parametrize("lag_days", [0, 400])
+def test_rows_without_label_history_have_undefined_rates(applications, lag_days):
+    f = features(applications, lag_days)
+    first_train = applications.loc[applications["filing_year"] <= TRAIN_LAST, "filing_date"].min()
+    expected = (applications["filing_date"] - pd.Timedelta(days=lag_days)) > first_train
+    np.testing.assert_array_equal(f["has_label_history"].to_numpy(), expected.to_numpy())
+    for col in ["owner_fail_rate", "attorney_fail_rate"]:
+        assert f.loc[~f["has_label_history"], col].isna().all()
+        assert f.loc[f["has_label_history"], col].notna().all()
 
 
 def test_prior_count_strictly_earlier():

@@ -101,7 +101,7 @@ def tune_on_validation(name, fit_df, val_df, numeric, categorical, text, n_iter=
                        sample=60_000, verbose=True):
     """Random search scored on a *later* period instead of random CV folds.
 
-    Each candidate is fit on a stratified sample of `fit_df` (2000-2016) and scored by PR-AUC on
+    Each candidate is fit on a stratified sample of `fit_df` (first training year to 2016) and scored by PR-AUC on
     `val_df` (2017-2018), whose failure-rate features are frozen at 2016 like the test years are
     frozen at 2018. Random CV folds mix years and gave over-optimistic scores (PR-AUC ~0.53 vs ~0.44).
     Returns (best params, DataFrame of all candidates).

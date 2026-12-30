@@ -115,13 +115,15 @@ def splits(setting=MAIN, first_year=MAIN_FIRST_YEAR):
     """Dict with train (first_year-2018), test (2019-2022), fit (first_year-2016), val (2017-2018).
 
     `first_year` only limits the rows models are fit on; the history features of every row were built
-    from the labels of all earlier training years.
+    from the labels of all earlier training years. Rows with no training label old enough to compute
+    their failure rates (``has_label_history`` False: with lag 801 days, filed before mid-March 2002)
+    are left out of train and fit. This only affects first_year = 2000.
     """
     feats = load_features(setting, "test")
     val_feats = load_features(setting, "val")
     lo, hi = config.VAL_YEARS
-    train = feats["is_train"] & (feats["filing_year"] >= first_year)
-    fit = (val_feats["filing_year"] < lo) & (val_feats["filing_year"] >= first_year)
+    train = feats["is_train"] & (feats["filing_year"] >= first_year) & feats["has_label_history"]
+    fit = (val_feats["filing_year"] < lo) & (val_feats["filing_year"] >= first_year) & val_feats["has_label_history"]
     return {
         "train": feats[train].reset_index(drop=True),
         "test": feats[~feats["is_train"]].reset_index(drop=True),
@@ -181,8 +183,9 @@ def _results_path(setting, first_year):
 
 
 def fit_all(setting=MAIN, first_year=MAIN_FIRST_YEAR, force=False, save_models=None):
-    """For each model: fit on 2000-2016, score 2017-2018 and pick the F1 threshold there;
-    refit on 2000-2018 and predict 2019-2022 once with that threshold.
+    """For each model: fit on `first_year`-2016 (fit split, history features frozen at 2016),
+    score 2017-2018 and pick the F1 threshold there; refit on `first_year`-2018 (train split) and
+    predict 2019-2022 with that threshold. Hyperparameters come from ``tune_all(first_year)``.
 
     Saves validation + test probabilities, the metrics table and (optionally) the fitted models.
     Returns (results DataFrame, predictions DataFrame).

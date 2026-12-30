@@ -27,7 +27,7 @@ REG_TYPE_EN = {"סימן מסחר/שירות": "trade_service", "קיבוצי": 
 CATEGORICAL = ["route", "registration_type", "mark_script"]
 TEXT = "goods_text"
 # kept in the table for splitting / analysis, never given to a model
-ID_COLUMNS = ["row_id", "filing_date", "filing_year", "is_train", "failed", "attorney_name"]
+ID_COLUMNS = ["row_id", "filing_date", "filing_year", "is_train", "failed", "attorney_name", "has_label_history"]
 # built but not used by the models.
 # external_registration: undocumented; pending applications almost never have it (0.2%) while
 # decided ones do (2-3%), so it may be filled later in the process.
@@ -101,18 +101,29 @@ def prior_count(df_all, key_col, target_ids):
 def history_failure_rate(data, key_col, is_train, lag_days=0, smoothing=SMOOTHING):
     """Smoothed past failure rate of the owner / attorney, for every row of `data`.
 
-    One rule for all rows: the rate of row i uses the labels of *training* rows with the same key
-    filed strictly before ``filing_date_i - lag_days``. Test labels are never read.
+    One rule for all rows: the rate of row i uses only the labels of *training* rows filed strictly
+    before ``cutoff_i = filing_date_i - lag_days``. Test labels are never read.
 
-        rate = (earlier failures + smoothing * global rate) / (earlier applications + smoothing)
+        prior_i = failure rate of all training rows filed before cutoff_i
+        rate_i  = (earlier failures of the key + smoothing * prior_i) / (earlier applications of the key + smoothing)
 
-    With lag_days=0 this is identical to the original features (training rows: earlier training
-    rows; test rows: all training rows, since all of them are earlier).
-    Rows without a key, or without any earlier labeled application, get the global training rate.
+    The smoothing prior is computed per row from the same earlier labels, so no label filed after the
+    cutoff, not even through the global rate, can change row i. Rows without a key, or without any
+    earlier labeled application of their key, get prior_i. Rows with no training label at all before
+    the cutoff (the first ~lag_days of the data) have no prior: their rate is NaN (see
+    ``has_label_history``); they are not used to fit models.
     """
     is_train = np.asarray(is_train, dtype=bool)
-    global_rate = data.loc[is_train, "failed"].mean()
-    rate = pd.Series(global_rate, index=data.index, dtype=float)
+    cutoff = (data["filing_date"] - pd.Timedelta(days=int(lag_days))).to_numpy()
+
+    # per-row prior: failure rate of training labels filed strictly before the cutoff
+    train = data.loc[is_train, ["filing_date", "failed"]].sort_values("filing_date", kind="stable")
+    train_dates = train["filing_date"].to_numpy()
+    cum_fail = np.concatenate([[0], np.cumsum(train["failed"].to_numpy())])
+    n_before = np.searchsorted(train_dates, cutoff, side="left")
+    prior = np.where(n_before > 0, cum_fail[n_before] / np.maximum(n_before, 1), np.nan)
+    prior = pd.Series(prior, index=data.index, dtype=float)
+    rate = prior.copy()
 
     has_key = (data[key_col].notna() & data[key_col].ne("")).to_numpy()
     src = data.loc[is_train & has_key, [key_col, "filing_date", "failed"]]
@@ -131,8 +142,17 @@ def history_failure_rate(data, key_col, is_train, lag_days=0, smoothing=SMOOTHIN
                            direction="backward", allow_exact_matches=False).set_index("index")
     n = merged["cum_n"].fillna(0)
     fails = merged["cum_fail"].fillna(0)
-    rate.loc[merged.index] = (fails + smoothing * global_rate) / (n + smoothing)
+    p = prior.loc[merged.index]
+    rate.loc[merged.index] = (fails + smoothing * p) / (n + smoothing)
     return rate.to_numpy()
+
+
+def has_label_history(data, is_train, lag_days=0):
+    """True for rows with at least one training label filed strictly before filing_date - lag_days,
+    i.e. rows whose failure-rate features are defined."""
+    train_dates = np.sort(data.loc[np.asarray(is_train, dtype=bool), "filing_date"].to_numpy())
+    cutoff = (data["filing_date"] - pd.Timedelta(days=int(lag_days))).to_numpy()
+    return np.searchsorted(train_dates, cutoff, side="left") > 0
 
 
 def build_features(df_all, data, lag_days, train_last_year=TRAIN_LAST_YEAR, train_mask=None):
@@ -202,6 +222,8 @@ def build_features(df_all, data, lag_days, train_last_year=TRAIN_LAST_YEAR, trai
     f["attorney_prior_filings"] = np.log1p(prior_count(by_id, "attorney_key", data["row_id"]))
     f["owner_fail_rate"] = history_failure_rate(data, "owner_key", f["is_train"], lag_days)
     f["attorney_fail_rate"] = history_failure_rate(data, "attorney_key", f["is_train"], lag_days)
+    # False only in the first ~lag_days of the data (with lag 801: filed before mid-March 2002)
+    f["has_label_history"] = has_label_history(data, f["is_train"], lag_days)
 
     f["attorney_name"] = data["attorney_key"].fillna("").replace("", "none")
     f["failed"] = data["failed"].to_numpy()
