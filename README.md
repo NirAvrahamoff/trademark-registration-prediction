@@ -213,4 +213,7 @@ results_original/         frozen results of the original main and nir branches, 
 
 ## Team contributions
 
-[to be completed]
+The project was split into two parts with one owner each. The problem and target definition, and the final review of the results, were done together.
+
+- **Nir Avrahamoff:** data loading and cleaning, the target and the label delay, feature engineering and the leakage checks, the classification models, tuning and evaluation (notebooks 02-05), the `tmpred` package, the tests and the pipeline scripts.
+- **Itamar Rot:** exploratory data analysis (notebook 01), the unsupervised part: the four clustering methods and the sub-groups inside the large Nice classes (notebook 06), the self-training experiment (notebook 07), and the figures and written readings for these parts.
