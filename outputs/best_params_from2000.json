@@ -3,8 +3,8 @@
     "model__C": 10
   },
   "Decision Tree": {
-    "model__min_samples_leaf": 200,
-    "model__max_depth": 15
+    "model__min_samples_leaf": 20,
+    "model__max_depth": 6
   },
   "Random Forest": {
     "model__min_samples_leaf": 20,
@@ -22,7 +22,7 @@
     "model__n_neighbors": 101
   },
   "MLP": {
-    "model__learning_rate_init": 0.001,
+    "model__learning_rate_init": 0.003,
     "model__hidden_layer_sizes": [
       64
     ],
