@@ -23,7 +23,7 @@ N_JOBS = -1
 FIRST_YEAR, LAST_YEAR = 2000, 2022       # filing years kept
 
 # --- time split ----------------------------------------------------------
-TRAIN_LAST_YEAR = 2018                   # train 2000-2018, test 2019-2022
+TRAIN_LAST_YEAR = 2018                   # labels up to 2018 are "training", test 2019-2022
 VAL_YEARS = (2017, 2018)                 # validation inside the training period
 FIT_LAST_YEAR = VAL_YEARS[0] - 1         # models used for validation are fit on <= 2016
 # First filing year used to *fit* models (history features still use labels from all years).
