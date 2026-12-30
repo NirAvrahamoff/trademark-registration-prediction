@@ -31,7 +31,18 @@ Source: Israel Patent Office trademark database (סימני מסחר) on [data.g
 
 **Model selection.** Six models (logistic regression, decision tree, random forest, LightGBM, KNN, MLP) and a majority baseline. Hyperparameters, decision threshold, imbalance handling, feature variants and training window are all chosen on the 2017-2018 validation years. Training starts in 2011: after Israel joined the Madrid Protocol in 2010, about half of the applications come through the international route, and every start year between 2008 and 2012 beats 2000 on validation.
 
-**Evaluation.** PR-AUC is the main metric because failures are the minority class. Confidence intervals come from 500 bootstrap resamples of whole attorneys (20,380 clusters, with each application without an attorney as its own cluster). Applications of the same attorney are not independent, and the attorney-level interval is about twice as wide as a row-level one.
+**Evaluation.** PR-AUC is the main metric because failures are the minority class. Confidence intervals come from 500 bootstrap resamples of whole attorneys (20,380 clusters, with each application without an attorney as its own cluster). Applications of the same attorney are not independent, and the attorney-level interval is about twice as wide as a row-level one. Resampling by owner instead gives narrower intervals than by attorney (0.344-0.375), so the attorney interval is the stricter of the two. Linking applications that share either an owner or an attorney puts 64% of the test set in one component, which is too coarse for a useful bootstrap; the result is in `outputs/robustness_intervals.csv` for reference.
+
+```mermaid
+flowchart LR
+    A[raw CSV] --> B[cleaning and target]
+    B --> C[label delay<br/>801 days]
+    C --> D[features<br/>history, text, classes]
+    D --> E[tuning on 2017-2018]
+    E --> F[refit on 2011-2018]
+    F --> G[test 2019-2022<br/>bootstrap CIs]
+    D --> H[clustering and<br/>self-training]
+```
 
 ## Results
 
@@ -47,7 +58,14 @@ Test years 2019-2022.
 | KNN | 0.296 | 0.254 | 0.233-0.277 | 0.647 | 0.238 | 0.398 | 0.298 |
 | Majority baseline | 0.144 | 0.139 | | 0.500 | - | - | 0.000 |
 
-Precision, recall and F1 use the threshold that maximizes F1 on validation (0.21 for LightGBM, flagging 16% of test applications). LightGBM and Random Forest are within each other's intervals; the gap to the other models is clear. LightGBM's probabilities are well calibrated on test.
+Precision, recall and F1 use the threshold that maximizes F1 on validation (0.21 for LightGBM, flagging 16% of test applications). LightGBM and Random Forest are within each other's intervals; the gap to the other models is clear. LightGBM's probabilities are well calibrated on test: Brier score 0.107 (attorney CI 0.099-0.114), against 0.120 for predicting the base rate everywhere.
+
+Checking only the highest-risk applications, LightGBM on test (95% CI by attorney):
+
+| Share checked | Precision | Recall |
+|---|---|---|
+| top 10% | 0.406 (0.370-0.448) | 0.291 (0.277-0.305) |
+| top 30% | 0.264 (0.245-0.290) | 0.569 (0.555-0.589) |
 
 How the numbers changed between versions, and the effect of each change, is in [docs/results_history.md](docs/results_history.md).
 
@@ -58,7 +76,7 @@ How the numbers changed between versions, and the effect of each change, is in [
 3. **Performance decays over time.** Test PR-AUC by year is 0.437, 0.355, 0.311 and 0.326 for 2019-2022. Retraining every year recovers 0.008-0.022, but most of the decline remains.
 4. **The label delay matters little.** Validation PR-AUC stays between 0.441 and 0.452 for any delay from 0 to 2,000 days. Without the delay, the owner failure rate looks stronger on training rows (single-feature AUC 0.65) than on test rows (0.60), which is the leak it removes.
 5. **Imbalance handling doesn't help.** Class weights and SMOTE give no gain over plain LightGBM with a tuned threshold.
-6. **Clusters of goods differ in failure rate.** K-Means++ with 30 clusters (chosen by silhouette, agreeing with Ward at ARI 0.82) finds that service clusters fail most (telecom and IT services, 23%) and chemicals and pharmaceuticals least (9-10%). Software filed in classes 9, 35 and 42 together fails at 11.5%, half the rate of IT services filed in class 42 alone. Within a single class, goods lists copied from the official class heading fail most. The within-class results are exploratory: the sub-groups are found and tested on the same data. The cluster label does not improve the classifier.
+6. **Clusters of goods differ in failure rate.** K-Means++ with 30 clusters (chosen by silhouette, agreeing with Ward at ARI 0.82) finds that service clusters fail most (telecom and IT services, 23%) and chemicals and pharmaceuticals least (9-10%). Software filed in classes 9, 35 and 42 together fails at 11.5%, half the rate of IT services filed in class 42 alone. The clusters are stable: across four other seeds the ARI with the chosen solution is 0.84-0.87, and each application's cluster failure rate correlates 0.93-0.95 between runs (0.91 for k = 20, 0.93 for k = 40). The ranking of clusters by failure rate also holds over time (Spearman 0.79 between 2000-2011 and 2012-2018). Within a single class, goods lists copied from the official class heading fail most. The within-class results are exploratory: the sub-groups are found and tested on the same data. The cluster label does not improve the classifier.
 7. **Self-training doesn't help.** With 1%, 5% or 20% of the labels, adding pseudo-labels is worse than training on the labeled rows alone in five of six settings, and better by 0.003 in one.
 
 ## Limitations
@@ -79,10 +97,11 @@ pip install -e ".[dev]"
 
 python scripts/run_pipeline.py    # cleaning, label delay, features, tuning, final models (about 15 min)
 python scripts/run_notebooks.py   # runs notebooks 01-07, writes figures/ and outputs/ (about 8 min)
+python scripts/robustness_checks.py   # owner / attorney intervals, top-K metrics, cluster stability (about 5 min)
 pytest                            # 34 tests
 ```
 
-Each step caches its output in `data/processed/` and `outputs/`, so notebooks can also be run one at a time. `--force` recomputes everything. Randomness is seeded, dependencies are pinned in `pyproject.toml`, and refitting the final run reproduces every model's predictions.
+Each step caches its output in `data/processed/` and `outputs/`, so notebooks can also be run one at a time. `--force` recomputes everything. Randomness is seeded, dependencies are pinned in `pyproject.toml`, and refitting the final run on the same machine reproduces every model's predictions. On a different platform (Linux x86 instead of macOS arm64) LightGBM, the decision tree and MLP give identical scores; Random Forest, logistic regression and KNN move by up to 0.004 validation and 0.001 test PR-AUC.
 
 On an Apple-silicon Mac, if `import lightgbm` fails with `Library not loaded: @rpath/libomp.dylib`, install libomp (`brew install libomp`). If Homebrew runs under Rosetta, point LightGBM at the copy scikit-learn ships:
 
