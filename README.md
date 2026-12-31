@@ -101,7 +101,7 @@ python scripts/robustness_checks.py   # owner / attorney intervals, top-K metric
 pytest                            # 34 tests
 ```
 
-Each step caches its output in `data/processed/` and `outputs/`, so notebooks can also be run one at a time. `--force` recomputes everything. Randomness is seeded, dependencies are pinned in `pyproject.toml`, and refitting the final run on the same machine reproduces every model's predictions. On a different platform (Linux x86 instead of macOS arm64) LightGBM, the decision tree and MLP give identical scores; Random Forest, logistic regression and KNN move by up to 0.004 validation and 0.001 test PR-AUC.
+Each step saves its output in `data/processed/` and `outputs/`. `USE_CACHE` in `src/tmpred/config.py` decides whether those saved results are reused. It is `False` by default, so label lag, features, tuning and final models are recomputed once in every notebook kernel or script run, and a changed parameter shows up in the results. Set it to `True` to reload the saved results instead, which makes the notebooks run in minutes. `--force` recomputes everything either way. Randomness is seeded, dependencies are pinned in `pyproject.toml`, and refitting the final run on the same machine reproduces every model's predictions. On a different platform (Linux x86 instead of macOS arm64) LightGBM, the decision tree and MLP give identical scores; Random Forest, logistic regression and KNN move by up to 0.004 validation and 0.001 test PR-AUC.
 
 On an Apple-silicon Mac, if `import lightgbm` fails with `Library not loaded: @rpath/libomp.dylib`, install libomp (`brew install libomp`). If Homebrew runs under Rosetta, point LightGBM at the copy scikit-learn ships:
 

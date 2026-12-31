@@ -32,6 +32,20 @@ def _log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+# steps already recomputed in this process (used when config.USE_CACHE is False)
+_recomputed = set()
+
+
+def _cached(step, *paths, force=False):
+    """True if `step` can be reloaded from `paths` instead of being recomputed.
+
+    With config.USE_CACHE False, a step is recomputed once per process and reused after that.
+    """
+    if force or not all(path.exists() for path in paths):
+        return False
+    return config.USE_CACHE or step in _recomputed
+
+
 # ---------------------------------------------------------------- data
 def load_clean(force=False):
     """Full cleaned file (all years, all statuses), cached as parquet."""
@@ -59,7 +73,7 @@ def load_data(force=False):
 # ---------------------------------------------------------------- label lag
 def label_lag(data=None, force=False):
     """Estimated label delay (dict with lag_days and the distribution it came from)."""
-    if LAG_PATH.exists() and not force:
+    if _cached("label_lag", LAG_PATH, force=force):
         return json.loads(LAG_PATH.read_text())
     if data is None:
         _, data = load_data()
@@ -73,6 +87,7 @@ def label_lag(data=None, force=False):
     }
     config.OUTPUTS.mkdir(parents=True, exist_ok=True)
     LAG_PATH.write_text(json.dumps(info, indent=2))
+    _recomputed.add("label_lag")
     return info
 
 
@@ -91,7 +106,8 @@ def build_feature_tables(force=False):
     * ``test``: all 2000-2022 rows, labels of 2000-2018 used for failure rates;
     * ``val``:  2000-2018 rows, labels of 2000-2016 used (validation 2017-2018 treated like test).
     """
-    if not force and all(_feature_path(s, k).exists() for s in config.LAG_SETTINGS for k in ("test", "val")):
+    paths = [_feature_path(s, k) for s in config.LAG_SETTINGS for k in ("test", "val")]
+    if _cached("features", *paths, force=force):
         return
     df, data = load_data()
     lag = label_lag(data)
@@ -102,12 +118,12 @@ def build_feature_tables(force=False):
         _log(f"building features ({setting}, lag {lag_days} days)")
         build_features(df, data, lag_days, config.TRAIN_LAST_YEAR).to_parquet(_feature_path(setting, "test"), index=False)
         build_features(df, val_data, lag_days, config.FIT_LAST_YEAR).to_parquet(_feature_path(setting, "val"), index=False)
+    _recomputed.add("features")
 
 
 def load_features(setting=MAIN, kind="test"):
     path = _feature_path(setting, kind)
-    if not path.exists():
-        build_feature_tables()
+    build_feature_tables()   # returns at once if the features can be reused
     return pd.read_parquet(path)
 
 
@@ -147,8 +163,8 @@ def tuning_path(first_year=MAIN_FIRST_YEAR):
 
 def tune_all(first_year=MAIN_FIRST_YEAR, force=False, n_iter=8, sample=60_000):
     """Time-based hyperparameter search for every model (main lag setting, given training window)."""
-    if _params_path(first_year).exists() and tuning_path(first_year).exists() and not force:
-        return load_params(first_year), pd.read_csv(tuning_path(first_year))
+    if _cached(f"tune_{first_year}", _params_path(first_year), tuning_path(first_year), force=force):
+        return _read_params(first_year), pd.read_csv(tuning_path(first_year))
     s = splits(MAIN, first_year)
     numeric, categorical, text = feature_groups(s["fit"].columns)
     best, tables = {}, []
@@ -160,10 +176,16 @@ def tune_all(first_year=MAIN_FIRST_YEAR, force=False, n_iter=8, sample=60_000):
     _params_path(first_year).write_text(json.dumps(best, indent=2, default=list))
     tuning = pd.concat(tables, ignore_index=True)
     tuning.to_csv(tuning_path(first_year), index=False)
-    return load_params(first_year), tuning
+    _recomputed.add(f"tune_{first_year}")
+    return _read_params(first_year), tuning
 
 
 def load_params(first_year=MAIN_FIRST_YEAR):
+    """Best hyperparameters (tuned first if they can't be reused, see config.USE_CACHE)."""
+    return tune_all(first_year)[0]
+
+
+def _read_params(first_year):
     params = json.loads(_params_path(first_year).read_text())
     # JSON turns tuples into lists; MLP needs a tuple for hidden_layer_sizes
     for p in params.values():
@@ -190,8 +212,9 @@ def fit_all(setting=MAIN, first_year=MAIN_FIRST_YEAR, force=False, save_models=N
     Saves validation + test probabilities, the metrics table and (optionally) the fitted models.
     Returns (results DataFrame, predictions DataFrame).
     """
-    if _results_path(setting, first_year).exists() and _pred_path(setting, first_year).exists() and not force:
-        return load_results(setting, first_year)
+    if _cached(f"fit_{run_name(setting, first_year)}", _results_path(setting, first_year),
+               _pred_path(setting, first_year), force=force):
+        return _read_results(setting, first_year)
     if save_models is None:
         save_models = (setting, first_year) == (MAIN, MAIN_FIRST_YEAR)
     s = splits(setting, first_year)
@@ -226,10 +249,16 @@ def fit_all(setting=MAIN, first_year=MAIN_FIRST_YEAR, force=False, save_models=N
     results.round(4).to_csv(_results_path(setting, first_year))
     preds = pd.concat([val_pred, test_pred], ignore_index=True)
     preds.to_parquet(_pred_path(setting, first_year), index=False)
+    _recomputed.add(f"fit_{run_name(setting, first_year)}")
     return results, preds
 
 
 def load_results(setting=MAIN, first_year=MAIN_FIRST_YEAR):
+    """(results, predictions), refitting first if they can't be reused (see config.USE_CACHE)."""
+    return fit_all(setting, first_year)
+
+
+def _read_results(setting, first_year):
     results = pd.read_csv(_results_path(setting, first_year), index_col="model")
     preds = pd.read_parquet(_pred_path(setting, first_year))
     return results, preds
@@ -241,6 +270,7 @@ def best_model_name(results):
 
 
 def load_model(name, setting=MAIN, first_year=MAIN_FIRST_YEAR):
+    fit_all(setting, first_year)   # refits (and saves the models) first if needed, see config.USE_CACHE
     path = config.MODELS_DIR / run_name(setting, first_year) / f"{name.split(' (')[0].replace(' ', '_').lower()}.joblib"
     return joblib.load(path)
 
