@@ -17,6 +17,15 @@ OUTPUTS = ROOT / "outputs"
 MODELS_DIR = OUTPUTS / "models"          # fitted models (git-ignored, large)
 
 RANDOM_STATE = 42
+
+# --- caching ---------------------------------------------------------------
+# True: every pipeline step reloads its saved result from data/processed/ and outputs/ if it exists.
+# False: label lag, features, tuning and final models are recomputed the first time they are needed
+# in each Python process (each notebook kernel or script run), so a changed setting really changes
+# the results. Later calls in the same process reuse what was just computed. A full run takes
+# 15-40 minutes. To try one model parameter quickly, use the last cell of notebook 04 instead.
+# The cleaned file is always reused: it depends only on the raw file, not on any setting here.
+USE_CACHE = True
 N_JOBS = -1
 
 # --- dataset -------------------------------------------------------------
